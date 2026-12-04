@@ -39,6 +39,7 @@ find_library(ONNXRUNTIME_LIBRARY
 add_library(parallaxrt_core
     src/core/depth_estimator.cpp
     src/core/dibr_renderer.cpp
+    src/core/network_paths.cpp
 )
 target_include_directories(parallaxrt_core
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -46,6 +47,12 @@ target_include_directories(parallaxrt_core
 )
 target_link_libraries(parallaxrt_core PUBLIC ${OpenCV_LIBS} "${ONNXRUNTIME_LIBRARY}")
 target_compile_definitions(parallaxrt_core PRIVATE NOMINMAX)
+
+if(WIN32)
+    # WNetGetConnection / WNetAddConnection2 for the LAN streaming browser, and
+    # the registry reads that recover mappings missing from the device map.
+    target_link_libraries(parallaxrt_core PUBLIC mpr advapi32)
+endif()
 
 if(PARALLAXRT_ENABLE_CUDA)
     target_sources(parallaxrt_core PRIVATE src/core/dibr_renderer_cuda.cu)
@@ -232,4 +239,11 @@ if(WIN32 AND PARALLAXRT_ENABLE_CUDA)
             endforeach()
         endif()
     endforeach()
+endif()
+
+# Path helper checks (SMB root discovery, UNC normalization, containment).
+option(PARALLAXRT_BUILD_TESTS "Build the standalone path helper tests" OFF)
+if(WIN32 AND PARALLAXRT_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

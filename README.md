@@ -93,6 +93,16 @@ The player must actually load the filter for the controls to affect playback. Se
 
 The PC performs AI conversion and remains running during playback. Local playback through PotPlayer is not required. Compatible external players can also use the streaming address or DLNA discovery. Allow the service through Windows Firewall if another device cannot connect.
 
+#### Network drives and SMB shares
+
+Videos stored on a NAS or another Windows machine can be played the same way as local files, with or without a drive letter:
+
+- A mapped network drive (`E:` pointing at `\\192.168.1.2\e`) is listed as a browser root next to the local volumes. Mapped drives report themselves as remote volumes to Windows, so they must be included deliberately rather than filtered out with the fixed disks.
+- A share that has no drive letter is reachable through its UNC path, `\\192.168.1.2\share` or `\\192.168.1.2\share\videos`.
+- Mappings made in another logon session are recovered from the per-user mapping list (`HKCU\Network`). This is the usual case when ParallaxRT runs elevated and the shares were mapped from a standard command prompt: the drive letters are not visible to the elevated process, but the shares are, and they are browsed through the UNC path.
+- A share that requires credentials has to be authenticated once in File Explorer. The streaming server does not prompt for SMB credentials on behalf of the playback device.
+- The root list is built without touching the network, so opening the player never blocks on a sleeping NAS. Only entering a share performs I/O, and an unreachable share reports an error instead of stalling the page.
+
 ### Export a 3D video
 
 1. Open **Export 3D video**.
