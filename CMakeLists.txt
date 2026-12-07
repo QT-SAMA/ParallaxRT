@@ -1,235 +1,309 @@
 cmake_minimum_required(VERSION 3.24)
-
-project(ParallaxRT VERSION 1.0.0 LANGUAGES CXX)
-
+project(ParallaxRT VERSION 4.0.0 LANGUAGES CXX)
+add_compile_definitions(PARALLAXRT_UI_LATENCY_DISABLED)
+string(TIMESTAMP PARALLAXRT_BUILD_ID "%Y%m%dT%H%M%SZ" UTC)
+configure_file(src/core/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/parallaxrt_version.h" @ONLY)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
 option(PARALLAXRT_ENABLE_DIRECTML "Build with ONNX Runtime DirectML support" ON)
-option(PARALLAXRT_ENABLE_CUDA "Build with ONNX Runtime CUDA and CUDA DIBR support" OFF)
-set(ONNXRUNTIME_ROOT "$ENV{ONNXRUNTIME_ROOT}" CACHE PATH "ONNX Runtime C/C++ package root")
+option(PARALLAXRT_ENABLE_CUDA "Build optional CUDA inference and renderer support" OFF)
+set(ONNXRUNTIME_ROOT "$ENV{ONNXRUNTIME_ROOT}" CACHE PATH "ONNX Runtime package root")
 set(CUDNN_ROOT "$ENV{CUDNN_ROOT}" CACHE PATH "cuDNN package root")
-
-if(PARALLAXRT_ENABLE_CUDA AND PARALLAXRT_ENABLE_DIRECTML)
-    message(FATAL_ERROR
-        "Use one ONNX Runtime package per build: set PARALLAXRT_ENABLE_DIRECTML=OFF when enabling PARALLAXRT_ENABLE_CUDA.")
+# Fresh Debug/Release configurations must locate the same bundled API headers.
+if(NOT ONNXRUNTIME_ROOT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/onnxruntime-gpu-1.24.4/buildTransitive/native/include/onnxruntime_cxx_api.h")
+    set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/onnxruntime-gpu-1.24.4" CACHE PATH "ONNX Runtime package root" FORCE)
 endif()
-
 if(PARALLAXRT_ENABLE_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
 endif()
-
-find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc)
-
-find_path(ONNXRUNTIME_INCLUDE_DIR
-    NAMES onnxruntime_cxx_api.h
-    HINTS "${ONNXRUNTIME_ROOT}" "$ENV{ONNXRUNTIME_ROOT}"
-    PATH_SUFFIXES include build/native/include buildTransitive/native/include
-    REQUIRED
-)
-find_library(ONNXRUNTIME_LIBRARY
-    NAMES onnxruntime
-    HINTS "${ONNXRUNTIME_ROOT}" "$ENV{ONNXRUNTIME_ROOT}"
-    PATH_SUFFIXES lib lib/x64 runtimes/win-x64/native build/native build/native/lib/x64
-    REQUIRED
-)
-
-add_library(parallaxrt_core
-    src/core/depth_estimator.cpp
-    src/core/dibr_renderer.cpp
-)
-target_include_directories(parallaxrt_core
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    PRIVATE "${ONNXRUNTIME_INCLUDE_DIR}"
-)
-target_link_libraries(parallaxrt_core PUBLIC ${OpenCV_LIBS} "${ONNXRUNTIME_LIBRARY}")
-target_compile_definitions(parallaxrt_core PRIVATE NOMINMAX)
-
+find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc objdetect video imgcodecs)
+find_package(ZLIB REQUIRED)
+find_path(ONNXRUNTIME_INCLUDE_DIR NAMES onnxruntime_cxx_api.h
+    HINTS "${ONNXRUNTIME_ROOT}" PATH_SUFFIXES include build/native/include buildTransitive/native/include REQUIRED)
+add_library(parallaxrt_diagnostics STATIC src/diagnostics/diagnostics.cpp)
+target_include_directories(parallaxrt_diagnostics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(parallaxrt_diagnostics PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(parallaxrt_diagnostics PUBLIC shell32 ole32 advapi32)
+add_executable(parallaxrt_crash_reporter WIN32 src/diagnostics/crash_reporter.cpp)
+set_target_properties(parallaxrt_crash_reporter PROPERTIES OUTPUT_NAME "ParallaxRTCrashReporter")
+target_include_directories(parallaxrt_crash_reporter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(parallaxrt_crash_reporter PRIVATE NOMINMAX UNICODE _UNICODE PARALLAXRT_UI_LATENCY_DISABLED)
+target_link_libraries(parallaxrt_crash_reporter PRIVATE dbghelp dxgi version psapi advapi32 shell32 ole32 comctl32 comdlg32 d2d1 dwrite dwmapi uxtheme ZLIB::ZLIB)
+add_executable(parallaxrt_feedback_test EXCLUDE_FROM_ALL tests/feedback_report_test.cpp)
+target_include_directories(parallaxrt_feedback_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(parallaxrt_feedback_test PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(parallaxrt_feedback_test PRIVATE dbghelp dxgi version psapi advapi32 shell32 ole32 comctl32 comdlg32 d2d1 dwrite dwmapi uxtheme ZLIB::ZLIB)
+if(MSVC)
+    target_compile_options(parallaxrt_feedback_test PRIVATE /utf-8 /EHsc)
+endif()
+if(MSVC)
+    target_compile_options(parallaxrt_diagnostics PRIVATE /W4 /utf-8)
+    target_compile_options(parallaxrt_crash_reporter PRIVATE /W4 /utf-8)
+    set_property(TARGET parallaxrt_crash_reporter PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+add_library(parallaxrt_core src/core/depth_estimator.cpp src/core/dibr_renderer.cpp src/core/depth_motion.cpp
+    src/core/shutter_presenter.cpp src/core/model_manager.cpp src/core/cuda_runtime.cpp src/core/directml_runtime.cpp src/core/tensorrt_runtime.cpp)
+target_include_directories(parallaxrt_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" PRIVATE "${ONNXRUNTIME_INCLUDE_DIR}")
+target_compile_definitions(parallaxrt_core PRIVATE NOMINMAX ORT_API_MANUAL_INIT)
+target_link_libraries(parallaxrt_core PUBLIC parallaxrt_diagnostics ${OpenCV_LIBS} ZLIB::ZLIB winhttp bcrypt shell32 ole32 dxgi comctl32 gdi32 d3d11 d3dcompiler dwmapi)
+add_executable(parallaxrt_rgb_surface_tests EXCLUDE_FROM_ALL tests/rgb_surface_tests.cpp)
+add_executable(parallaxrt_optical_marker_tests EXCLUDE_FROM_ALL tests/optical_eye_marker_tests.cpp)
+target_compile_definitions(parallaxrt_optical_marker_tests PRIVATE NOMINMAX)
+target_link_libraries(parallaxrt_optical_marker_tests PRIVATE parallaxrt_core)
+target_compile_definitions(parallaxrt_rgb_surface_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(parallaxrt_rgb_surface_tests PRIVATE parallaxrt_core strmiids)
+if(MSVC)
+    target_compile_options(parallaxrt_rgb_surface_tests PRIVATE /utf-8)
+endif()
 if(PARALLAXRT_ENABLE_CUDA)
-    target_sources(parallaxrt_core PRIVATE src/core/dibr_renderer_cuda.cu)
-    target_link_libraries(parallaxrt_core PUBLIC CUDA::cudart)
     target_compile_definitions(parallaxrt_core PUBLIC PARALLAXRT_ENABLE_CUDA=1)
-    set_target_properties(parallaxrt_core PROPERTIES
-        CUDA_STANDARD 17
-        CUDA_STANDARD_REQUIRED ON
-        CUDA_ARCHITECTURES "61;75;86;89;89-real;90-virtual"
-    )
-endif()
-
-if(PARALLAXRT_ENABLE_DIRECTML)
-    if(NOT WIN32)
-        message(FATAL_ERROR "DirectML execution provider is available only on Windows.")
+    # No CUDA import in the filter: the small plugin loads after runtime verification.
+    add_library(parallaxrt_cuda SHARED src/core/dibr_renderer_cuda.cu)
+    # Native kernels for desktop and workstation generations; highest PTX is
+    # retained for forward compatibility. This controls our renderer only.
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 12.8)
+        message(FATAL_ERROR "ParallaxRT wide GPU build requires CUDA Toolkit 12.8 or newer")
+    elseif(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
+        set(_parallaxrt_archs "52-real;60-real;61-real;70-real;75-real;80-real;86-real;89-real;90-real;100-real;120")
+    else()
+        set(_parallaxrt_archs "75-real;80-real;86-real;89-real;90-real;100-real;120")
     endif()
-    find_path(DIRECTML_PROVIDER_INCLUDE_DIR
-        NAMES dml_provider_factory.h
-        HINTS "${ONNXRUNTIME_ROOT}" "$ENV{ONNXRUNTIME_ROOT}"
-        PATH_SUFFIXES
-            include/onnxruntime/core/providers/dml
-            build/native/include/onnxruntime/core/providers/dml
-            build/native/include
-            include
-        REQUIRED
-    )
-    target_include_directories(parallaxrt_core PRIVATE "${DIRECTML_PROVIDER_INCLUDE_DIR}")
-    target_compile_definitions(parallaxrt_core PRIVATE PARALLAXRT_ENABLE_DIRECTML=1)
+    set(PARALLAXRT_CUDA_ARCHITECTURES "${_parallaxrt_archs}" CACHE STRING "GPU targets for ParallaxRT CUDA renderer")
+    set_target_properties(parallaxrt_cuda PROPERTIES OUTPUT_NAME "ParallaxRTCuda"
+        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_RUNTIME_LIBRARY Static
+        CUDA_ARCHITECTURES "${PARALLAXRT_CUDA_ARCHITECTURES}")
+    target_include_directories(parallaxrt_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${OpenCV_INCLUDE_DIRS})
+    target_compile_definitions(parallaxrt_cuda PRIVATE NOMINMAX)
+    target_compile_options(parallaxrt_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Wno-deprecated-gpu-targets>)
+    target_link_libraries(parallaxrt_cuda PRIVATE ${OpenCV_LIBS} CUDA::cudart_static)
+endif()
+if(PARALLAXRT_ENABLE_DIRECTML)
+    target_compile_definitions(parallaxrt_core PUBLIC PARALLAXRT_ENABLE_DIRECTML=1)
+endif()
+add_library(parallaxrt_engine SHARED src/core/directshow_filter.cpp src/core/filter_engine_api.cpp)
+set_target_properties(parallaxrt_engine PROPERTIES OUTPUT_NAME "ParallaxRTEngine")
+target_compile_definitions(parallaxrt_engine PRIVATE NOMINMAX UNICODE _UNICODE PARALLAXRT_ENGINE_BUILD)
+target_link_libraries(parallaxrt_engine PRIVATE parallaxrt_core strmiids ole32 oleaut32 advapi32)
+if(MSVC)
+    target_compile_options(parallaxrt_engine PRIVATE /W4 /utf-8)
+endif()
+add_executable(parallaxrt_app WIN32 src/app/main.cpp src/core/parallaxrt.rc
+    src/stream/media_server.cpp src/stream/web_session.cpp src/stream/vendor/qrcodegen.cpp)
+set_target_properties(parallaxrt_app PROPERTIES OUTPUT_NAME "ParallaxRT")
+target_compile_definitions(parallaxrt_app PRIVATE NOMINMAX UNICODE _UNICODE PARALLAXRT_APPLICATION _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+target_include_directories(parallaxrt_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/deps/webview2/build/native/include")
+target_link_libraries(parallaxrt_app PRIVATE parallaxrt_core parallaxrt_video ws2_32 iphlpapi strmiids ole32 oleaut32 advapi32 comctl32 msimg32 d2d1 dwrite dwmapi uxtheme d3d11 dxgi d3dcompiler shlwapi version windowsapp "${CMAKE_CURRENT_SOURCE_DIR}/deps/webview2/build/native/x64/WebView2LoaderStatic.lib")
+add_executable(parallaxrt_update_tests EXCLUDE_FROM_ALL tests/software_update_tests.cpp)
+target_compile_definitions(parallaxrt_update_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+target_include_directories(parallaxrt_update_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(parallaxrt_update_tests PRIVATE parallaxrt_core d2d1 dwrite dwmapi uxtheme)
+if(MSVC)
+    target_compile_options(parallaxrt_update_tests PRIVATE /utf-8)
+endif()
+if(MSVC)
+    target_compile_options(parallaxrt_app PRIVATE /W4 /utf-8)
+endif()
+add_library(parallaxrt_filter SHARED src/core/directshow_exports.cpp
+    src/core/parallaxrt_filter.def src/core/parallaxrt.rc)
+set_target_properties(parallaxrt_filter PROPERTIES OUTPUT_NAME "ParallaxRTFilter" SUFFIX ".ax")
+target_link_libraries(parallaxrt_filter PRIVATE parallaxrt_engine strmiids ole32 oleaut32 advapi32)
+target_include_directories(parallaxrt_filter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(parallaxrt_filter PRIVATE NOMINMAX UNICODE _UNICODE)
+target_include_directories(parallaxrt_filter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(TARGET parallaxrt_cuda)
+    add_dependencies(parallaxrt_filter parallaxrt_cuda)
+    add_dependencies(parallaxrt_engine parallaxrt_cuda)
+    add_dependencies(parallaxrt_app parallaxrt_cuda)
+endif()
+if(MSVC)
+    target_compile_options(parallaxrt_core PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(parallaxrt_filter PRIVATE /W4 /permissive- /utf-8)
+endif()
+add_library(parallaxrt_video STATIC src/export/video_export.cpp src/playback/processing_session.cpp src/playback/hls_window.cpp src/playback/vod_session.cpp)
+target_link_libraries(parallaxrt_video PUBLIC parallaxrt_core)
+target_compile_definitions(parallaxrt_video PRIVATE NOMINMAX UNICODE _UNICODE)
+if(MSVC)
+    target_compile_options(parallaxrt_video PRIVATE /W4 /utf-8)
+endif()
+add_executable(parallaxrt_export WIN32 src/export/export_window.cpp)
+set_target_properties(parallaxrt_export PROPERTIES OUTPUT_NAME "ParallaxRTExport")
+target_link_libraries(parallaxrt_export PRIVATE parallaxrt_video comctl32 comdlg32 shell32 strmiids d2d1 dwrite dwmapi uxtheme)
+target_include_directories(parallaxrt_export PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(parallaxrt_export PRIVATE NOMINMAX UNICODE _UNICODE)
+if(MSVC)
+    target_compile_options(parallaxrt_export PRIVATE /W4 /utf-8)
+endif()
+if(TARGET parallaxrt_cuda)
+    add_dependencies(parallaxrt_export parallaxrt_cuda)
 endif()
 
-if(WIN32)
-    # DirectShow Transform Filter (.ax)
-    add_library(parallaxrt_filter SHARED
-        src/core/directshow_filter.cpp
-        src/core/directshow_exports.cpp
-        src/core/parallaxrt_filter.def
-        src/core/parallaxrt.rc
-    )
-    set_target_properties(parallaxrt_filter PROPERTIES
-        OUTPUT_NAME "ParallaxRTFilter"
-        SUFFIX ".ax"
-    )
-    target_link_libraries(parallaxrt_filter PRIVATE parallaxrt_core strmiids ole32 oleaut32 advapi32 comctl32)
-    target_compile_definitions(parallaxrt_filter PRIVATE NOMINMAX UNICODE _UNICODE)
+add_executable(parallaxrt_stream WIN32 src/stream/stream_window.cpp src/stream/media_server.cpp src/stream/web_session.cpp src/stream/vendor/qrcodegen.cpp)
+set_target_properties(parallaxrt_stream PROPERTIES OUTPUT_NAME "ParallaxRTStream")
+target_link_libraries(parallaxrt_stream PRIVATE parallaxrt_video ws2_32 iphlpapi comctl32 comdlg32 shell32 strmiids d2d1 dwrite dwmapi uxtheme)
+target_include_directories(parallaxrt_stream PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(parallaxrt_stream PRIVATE NOMINMAX UNICODE _UNICODE)
+add_custom_command(TARGET parallaxrt_stream POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/stream/web" "$<TARGET_FILE_DIR:parallaxrt_stream>/web")
+if(MSVC)
+    target_compile_options(parallaxrt_stream PRIVATE /W4 /utf-8)
+endif()
+if(TARGET parallaxrt_cuda)
+    add_dependencies(parallaxrt_stream parallaxrt_cuda)
 endif()
 
-set(ALL_APP_TARGETS parallaxrt_filter)
+add_dependencies(parallaxrt_app parallaxrt_filter parallaxrt_export parallaxrt_stream parallaxrt_crash_reporter)
+add_dependencies(parallaxrt_export parallaxrt_crash_reporter)
+add_dependencies(parallaxrt_stream parallaxrt_crash_reporter)
+if(MSVC)
+    foreach(symbol_target parallaxrt_diagnostics parallaxrt_core parallaxrt_video parallaxrt_engine parallaxrt_filter parallaxrt_app parallaxrt_export parallaxrt_stream parallaxrt_crash_reporter)
+        target_compile_options(${symbol_target} PRIVATE $<$<CONFIG:Release>:/Zi>)
+    endforeach()
+    foreach(symbol_target parallaxrt_engine parallaxrt_filter parallaxrt_app parallaxrt_export parallaxrt_stream parallaxrt_crash_reporter)
+        target_link_options(${symbol_target} PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    endforeach()
+endif()
 
-set(DEPTH_MODELS
-    "${CMAKE_CURRENT_SOURCE_DIR}/Depth Anything V2 (Small - ONNX).onnx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Depth Anything V2 (Base - ONNX).onnx"
-)
-foreach(depth_model IN LISTS DEPTH_MODELS)
-    if(EXISTS "${depth_model}")
-        foreach(app_target IN LISTS ALL_APP_TARGETS)
-            if(TARGET ${app_target})
-                add_custom_command(TARGET ${app_target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${depth_model}"
-                        "$<TARGET_FILE_DIR:${app_target}>"
-                )
-            endif()
-        endforeach()
+include(packaging/ffmpeg_bundle.cmake)
+include(packaging/openxr.cmake)
+
+set(SMALL_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/Depth Anything V2 (Small - ONNX).onnx")
+if(NOT EXISTS "${SMALL_MODEL}")
+    message(FATAL_ERROR "The Small fallback model is required.")
+endif()
+add_custom_command(TARGET parallaxrt_filter POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${SMALL_MODEL}" "$<TARGET_FILE_DIR:parallaxrt_filter>/parallaxrt-data/models/DA2-Small.onnx")
+add_custom_command(TARGET parallaxrt_filter PRE_BUILD COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:parallaxrt_filter>/parallaxrt-data/models")
+add_custom_command(TARGET parallaxrt_filter POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/deps/dav2/LICENSE.txt" "$<TARGET_FILE_DIR:parallaxrt_filter>/parallaxrt-data/models/DA2-LICENSE.txt")
+set(BASE_ORT_NAMES onnxruntime.dll onnxruntime_providers_shared.dll)
+foreach(runtime_name IN LISTS BASE_ORT_NAMES)
+    string(MAKE_C_IDENTIFIER "${runtime_name}" runtime_variable)
+    find_file("${runtime_variable}_PATH" NAMES "${runtime_name}" HINTS "${ONNXRUNTIME_ROOT}"
+        PATH_SUFFIXES lib bin runtimes/win-x64/native build/native)
+    if(DEFINED ${runtime_variable}_PATH AND NOT "${${runtime_variable}_PATH}" MATCHES "-NOTFOUND$")
+        add_custom_command(TARGET parallaxrt_filter POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${${runtime_variable}_PATH}" "$<TARGET_FILE_DIR:parallaxrt_filter>")
+    else()
+        message(FATAL_ERROR "Required base runtime ${runtime_name} was not found.")
+    endif()
+endforeach()
+set(BASE_CRT_NAMES msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll
+    msvcp140_codecvt_ids.dll vcruntime140.dll vcruntime140_1.dll concrt140.dll)
+foreach(runtime_name IN LISTS BASE_CRT_NAMES)
+    set(runtime_file "${CMAKE_CURRENT_SOURCE_DIR}/deps/runtime-x64/${runtime_name}")
+    if(EXISTS "${runtime_file}")
+        add_custom_command(TARGET parallaxrt_filter POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${runtime_file}" "$<TARGET_FILE_DIR:parallaxrt_filter>")
+    else()
+        message(FATAL_ERROR "Missing bundled VC runtime ${runtime_name}")
     endif()
 endforeach()
 
+option(PARALLAXRT_BUILD_TESTS "Build temporal rendering regression checks" OFF)
+if(PARALLAXRT_BUILD_TESTS)
+    enable_testing()
+    # Optional workload benchmark; excluded from automatic tests (requires a local model).
+    add_executable(parallaxrt_depth_benchmark EXCLUDE_FROM_ALL tests/depth_cadence_benchmark.cpp)
+    # Test-only data-directory override lets the benchmark read an already
+    # verified installed runtime without copying GPU libraries or changing it.
+    get_target_property(benchmark_core_sources parallaxrt_core SOURCES)
+    target_sources(parallaxrt_depth_benchmark PRIVATE ${benchmark_core_sources})
+    target_include_directories(parallaxrt_depth_benchmark PRIVATE "${ONNXRUNTIME_INCLUDE_DIR}")
+    target_link_libraries(parallaxrt_depth_benchmark PRIVATE parallaxrt_core)
+    target_compile_definitions(parallaxrt_depth_benchmark PRIVATE NOMINMAX ORT_API_MANUAL_INIT PARALLAXRT_MODEL_TESTS)
+    if(MSVC)
+        target_compile_options(parallaxrt_depth_benchmark PRIVATE /utf-8)
+    endif()
+    add_executable(parallaxrt_stereo_connection_tests tests/stereo_connection_tests.cpp)
+    target_include_directories(parallaxrt_stereo_connection_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(parallaxrt_stereo_connection_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+    target_link_libraries(parallaxrt_stereo_connection_tests PRIVATE strmiids ole32)
+    add_test(NAME stereo_connection COMMAND parallaxrt_stereo_connection_tests)
+    add_executable(parallaxrt_stream_owner_tests tests/stream_owner_tests.cpp)
+    target_include_directories(parallaxrt_stream_owner_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(parallaxrt_stream_owner_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+    target_link_libraries(parallaxrt_stream_owner_tests PRIVATE strmiids ole32)
+    if(MSVC)
+        target_compile_options(parallaxrt_stream_owner_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME stream_owner_lifecycle COMMAND parallaxrt_stream_owner_tests)
+    add_executable(parallaxrt_temporal_tests tests/temporal_renderer_tests.cpp)
+    target_link_libraries(parallaxrt_temporal_tests PRIVATE parallaxrt_core)
+    target_compile_definitions(parallaxrt_temporal_tests PRIVATE NOMINMAX)
+    if(MSVC)
+        target_compile_options(parallaxrt_temporal_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME temporal_cpu COMMAND parallaxrt_temporal_tests)
+    if(TARGET parallaxrt_cuda)
+        add_dependencies(parallaxrt_temporal_tests parallaxrt_cuda)
+        target_link_libraries(parallaxrt_temporal_tests PRIVATE CUDA::cudart_static)
+        target_compile_definitions(parallaxrt_temporal_tests PRIVATE PARALLAXRT_TEST_CUDA_RUNTIME)
+        add_test(NAME temporal_cuda COMMAND parallaxrt_temporal_tests --cuda)
+    endif()
+endif()
+
+# Hardware-sync logic tests run without an attached ESP32 or a display.
+add_executable(parallaxrt_dual_presenter_tests EXCLUDE_FROM_ALL tests/dual_presenter_startup_tests.cpp)
+target_compile_definitions(parallaxrt_dual_presenter_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(parallaxrt_dual_presenter_tests PRIVATE parallaxrt_core d3d11 d3dcompiler dxgi dwmapi)
+
+
+
+add_executable(parallaxrt_shutter_output_tests EXCLUDE_FROM_ALL tests/shutter_output_tests.cpp)
+target_compile_definitions(parallaxrt_shutter_output_tests PRIVATE NOMINMAX)
+target_link_libraries(parallaxrt_shutter_output_tests PRIVATE parallaxrt_core)
+add_executable(parallaxrt_serial_firmware_tests EXCLUDE_FROM_ALL tests/serial_firmware_tests.cpp)
+target_include_directories(parallaxrt_serial_firmware_tests PRIVATE tests/arduino_stub)
+
+add_executable(parallaxrt_shutter_presenter_tests EXCLUDE_FROM_ALL tests/shutter_presenter_tests.cpp)
+target_include_directories(parallaxrt_shutter_presenter_tests PRIVATE src)
+target_compile_definitions(parallaxrt_shutter_presenter_tests PRIVATE NOMINMAX)
+target_link_libraries(parallaxrt_shutter_presenter_tests PRIVATE d3d11 d3dcompiler dxgi)
+
+add_executable(parallaxrt_shutter_repeat_tests EXCLUDE_FROM_ALL tests/shutter_repeat_tests.cpp src/core/directshow_filter.cpp)
+target_compile_definitions(parallaxrt_shutter_repeat_tests PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(parallaxrt_shutter_repeat_tests PRIVATE parallaxrt_core strmiids ole32 oleaut32 advapi32)
 if(MSVC)
-    target_compile_options(parallaxrt_core PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:/W4>
-        $<$<COMPILE_LANGUAGE:CXX>:/permissive->
-        $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
-        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>
-    )
-    if(TARGET parallaxrt_filter)
-        target_compile_options(parallaxrt_filter PRIVATE /W4 /permissive- /utf-8)
-    endif()
+    target_compile_options(parallaxrt_shutter_repeat_tests PRIVATE /utf-8)
 endif()
 
-if(WIN32 AND ONNXRUNTIME_ROOT)
-    set(ONNXRUNTIME_RUNTIME_NAMES onnxruntime.dll onnxruntime_providers_shared.dll)
-    if(PARALLAXRT_ENABLE_CUDA)
-        list(APPEND ONNXRUNTIME_RUNTIME_NAMES onnxruntime_providers_cuda.dll)
-    elseif(PARALLAXRT_ENABLE_DIRECTML)
-        list(APPEND ONNXRUNTIME_RUNTIME_NAMES onnxruntime_providers_dml.dll DirectML.dll)
-    endif()
-    foreach(runtime_name IN LISTS ONNXRUNTIME_RUNTIME_NAMES)
-        string(MAKE_C_IDENTIFIER "${runtime_name}" runtime_variable)
-        find_file("${runtime_variable}_PATH"
-            NAMES "${runtime_name}"
-            HINTS "${ONNXRUNTIME_ROOT}" "$ENV{ONNXRUNTIME_ROOT}"
-                  "${CMAKE_CURRENT_SOURCE_DIR}/deps/microsoft.ai.directml-1.15.4"
-                  "$ENV{WINDIR}/System32"
-            PATH_SUFFIXES lib bin bin/x64-win runtimes/win-x64/native build/native build/native/bin
-        )
-        if(DEFINED ${runtime_variable}_PATH AND
-           NOT "${${runtime_variable}_PATH}" MATCHES "-NOTFOUND$")
-            foreach(app_target IN LISTS ALL_APP_TARGETS)
-                if(TARGET ${app_target})
-                    add_custom_command(TARGET ${app_target} POST_BUILD
-                        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                            "${${runtime_variable}_PATH}"
-                            "$<TARGET_FILE_DIR:${app_target}>"
-                    )
-                endif()
-            endforeach()
-        endif()
-    endforeach()
+add_executable(parallaxrt_da3_tests EXCLUDE_FROM_ALL tests/da3_inference_tests.cpp)
+target_link_libraries(parallaxrt_da3_tests PRIVATE parallaxrt_core)
+target_compile_definitions(parallaxrt_da3_tests PRIVATE NOMINMAX)
+
+get_target_property(da3_test_core_sources parallaxrt_core SOURCES)
+target_sources(parallaxrt_da3_tests PRIVATE ${da3_test_core_sources})
+target_include_directories(parallaxrt_da3_tests PRIVATE "${ONNXRUNTIME_INCLUDE_DIR}")
+target_compile_definitions(parallaxrt_da3_tests PRIVATE ORT_API_MANUAL_INIT PARALLAXRT_MODEL_TESTS)
+if(MSVC)
+    target_compile_options(parallaxrt_da3_tests PRIVATE /utf-8)
 endif()
 
-if(WIN32 AND PARALLAXRT_ENABLE_CUDA)
-    set(CUDNN_BIN_DIR "${CUDNN_ROOT}/nvidia/cudnn/bin")
-    file(GLOB CUDNN_RUNTIME_DLLS CONFIGURE_DEPENDS "${CUDNN_BIN_DIR}/*.dll")
-    list(FILTER CUDNN_RUNTIME_DLLS EXCLUDE REGEX "cudnn_adv.*\\.dll$")
-    if(NOT CUDNN_RUNTIME_DLLS)
-        message(FATAL_ERROR
-            "CUDA builds require cuDNN 9 runtime DLLs. Set CUDNN_ROOT to the extracted cuDNN package root.")
-    endif()
-    foreach(cudnn_runtime_dll IN LISTS CUDNN_RUNTIME_DLLS)
-        foreach(app_target IN LISTS ALL_APP_TARGETS)
-            if(TARGET ${app_target})
-                add_custom_command(TARGET ${app_target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${cudnn_runtime_dll}"
-                        "$<TARGET_FILE_DIR:${app_target}>"
-                )
-            endif()
-        endforeach()
-    endforeach()
+set(PRT_RTX_VIDEO_SDK "${CMAKE_CURRENT_SOURCE_DIR}/deps/RTX_Video_SDK_v1.1.0")
+add_executable(parallaxrt_vsr_tests EXCLUDE_FROM_ALL tests/video_super_resolution_tests.cpp)
+target_link_libraries(parallaxrt_vsr_tests PRIVATE parallaxrt_core)
+target_sources(parallaxrt_core PRIVATE src/core/video_super_resolution.cpp)
+target_include_directories(parallaxrt_core PRIVATE "${PRT_RTX_VIDEO_SDK}/include")
+target_link_libraries(parallaxrt_core PUBLIC "${PRT_RTX_VIDEO_SDK}/lib/Windows/x64/nvsdk_ngx_d.lib")
+add_custom_command(TARGET parallaxrt_app POST_BUILD COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:parallaxrt_app>/tools/rtx-video"
+ COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PRT_RTX_VIDEO_SDK}/bin/Windows/x64/rel/nvngx_vsr.dll" "$<TARGET_FILE_DIR:parallaxrt_app>/tools/rtx-video/nvngx_vsr.dll")
 
-    find_file(CUFFT_RUNTIME_DLL
-        NAMES cufft64_11.dll
-        HINTS "${CMAKE_CURRENT_SOURCE_DIR}/deps"
-              "${CUDAToolkit_ROOT}/bin"
-              "$ENV{CUDA_PATH}/bin"
-    )
-    if(DEFINED CUFFT_RUNTIME_DLL AND NOT "${CUFFT_RUNTIME_DLL}" MATCHES "-NOTFOUND$")
-        foreach(app_target IN LISTS ALL_APP_TARGETS)
-            if(TARGET ${app_target})
-                add_custom_command(TARGET ${app_target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${CUFFT_RUNTIME_DLL}"
-                        "$<TARGET_FILE_DIR:${app_target}>"
-                )
-            endif()
-        endforeach()
-    endif()
+add_custom_command(TARGET parallaxrt_app POST_BUILD COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:parallaxrt_app>/licenses/rtx-video"
+ COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PRT_RTX_VIDEO_SDK}/NVIDIA_RTX_Video_SDK_License.pdf" "$<TARGET_FILE_DIR:parallaxrt_app>/licenses/rtx-video/NVIDIA_RTX_Video_SDK_License.pdf")
+add_custom_command(TARGET parallaxrt_app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/src/app/ui" "$<TARGET_FILE_DIR:parallaxrt_app>/ui")
 
-    find_file(CUDART_RUNTIME_DLL
-        NAMES cudart64_12.dll
-        HINTS "${CMAKE_CURRENT_SOURCE_DIR}/deps"
-              "${CUDAToolkit_ROOT}/bin"
-              "$ENV{CUDA_PATH}/bin"
-    )
-    if(DEFINED CUDART_RUNTIME_DLL AND NOT "${CUDART_RUNTIME_DLL}" MATCHES "-NOTFOUND$")
-        foreach(app_target IN LISTS ALL_APP_TARGETS)
-            if(TARGET ${app_target})
-                add_custom_command(TARGET ${app_target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${CUDART_RUNTIME_DLL}"
-                        "$<TARGET_FILE_DIR:${app_target}>"
-                )
-            endif()
-        endforeach()
-    endif()
+# Standalone support utility: no model, OpenCV, ONNX or application dependencies.
+add_executable(parallaxrt_process_monitor WIN32 EXCLUDE_FROM_ALL src/diagnostics/process_monitor.cpp)
+set_target_properties(parallaxrt_process_monitor PROPERTIES OUTPUT_NAME "ParallaxRTDiagnostic" MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_compile_definitions(parallaxrt_process_monitor PRIVATE NOMINMAX UNICODE _UNICODE)
+target_compile_options(parallaxrt_process_monitor PRIVATE /utf-8 /EHsc)
+target_link_libraries(parallaxrt_process_monitor PRIVATE dbghelp shell32 ole32 comdlg32)
 
-    set(CUDA_EXTRA_RUNTIME_NAMES cublas64_12.dll cublasLt64_12.dll)
-    foreach(cuda_dll_name IN LISTS CUDA_EXTRA_RUNTIME_NAMES)
-        string(MAKE_C_IDENTIFIER "${cuda_dll_name}" cuda_dll_var)
-        find_file("${cuda_dll_var}_PATH"
-            NAMES "${cuda_dll_name}"
-            HINTS "${CMAKE_CURRENT_SOURCE_DIR}/deps"
-                  "${CUDAToolkit_ROOT}/bin"
-                  "$ENV{CUDA_PATH}/bin"
-        )
-        if(DEFINED ${cuda_dll_var}_PATH AND NOT "${${cuda_dll_var}_PATH}" MATCHES "-NOTFOUND$")
-            foreach(app_target IN LISTS ALL_APP_TARGETS)
-                if(TARGET ${app_target})
-                    add_custom_command(TARGET ${app_target} POST_BUILD
-                        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                            "${${cuda_dll_var}_PATH}"
-                            "$<TARGET_FILE_DIR:${app_target}>"
-                    )
-                endif()
-            endforeach()
-        endif()
-    endforeach()
-endif()
+add_executable(parallaxrt_graph_probe EXCLUDE_FROM_ALL src/diagnostics/graph_probe.cpp)
+set_target_properties(parallaxrt_graph_probe PROPERTIES OUTPUT_NAME "ParallaxRTGraphProbe" MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_include_directories(parallaxrt_graph_probe PRIVATE src)
+target_compile_definitions(parallaxrt_graph_probe PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(parallaxrt_graph_probe PRIVATE /utf-8 /EHsc)
+target_link_libraries(parallaxrt_graph_probe PRIVATE strmiids ole32 oleaut32 comdlg32 shell32 dbghelp)

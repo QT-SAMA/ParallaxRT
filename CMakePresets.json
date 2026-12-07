@@ -15,7 +15,9 @@
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/vcpkg/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_INSTALL": "OFF",
-        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed",
+        "ONNXRUNTIME_ROOT": "${sourceDir}/deps/onnxruntime-gpu-1.24.4",
+        "PARALLAXRT_ENABLE_DIRECTML": "ON"
       },
       "environment": {
         "VCPKG_ROOT": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/vcpkg"
@@ -23,16 +25,41 @@
     },
     {
       "name": "vs2022-cuda-x64",
-      "displayName": "Visual Studio 2022 - CUDA x64",
+      "displayName": "Visual Studio 2022 - CUDA + DirectML x64",
       "inherits": "vs2022-x64",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
         "PARALLAXRT_ENABLE_CUDA": "ON",
-        "PARALLAXRT_ENABLE_DIRECTML": "OFF",
+        "PARALLAXRT_ENABLE_DIRECTML": "ON",
         "CMAKE_CUDA_COMPILER": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8/bin/nvcc.exe",
         "CUDAToolkit_ROOT": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8",
         "ONNXRUNTIME_ROOT": "${sourceDir}/deps/onnxruntime-gpu-1.24.4",
         "CUDNN_ROOT": "${sourceDir}/deps/cudnn-cu12-9.27.0.42"
+      }
+    },
+    {
+      "name": "vs2026-x64",
+      "displayName": "Visual Studio 2026 - x64",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/out/build/vs2026-webui",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "${sourceDir}/vcpkg_installed/x64-windows",
+        "PARALLAXRT_ENABLE_DIRECTML": "ON",
+        "CMAKE_TOOLCHAIN_FILE": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_INSTALL": "OFF",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "vs2026-cuda-x64",
+      "inherits": "vs2026-x64",
+      "displayName": "VS 2026 - NVIDIA CUDA 13.5",
+      "binaryDir": "${sourceDir}/out/build/vs2026-cuda135-x64",
+      "toolset": "cuda=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.5",
+      "cacheVariables": {
+        "PARALLAXRT_ENABLE_CUDA": "ON",
+        "CUDAToolkit_ROOT": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.5"
       }
     }
   ],
@@ -51,8 +78,18 @@
     },
     {
       "name": "vs2022-cuda-x64-release",
-      "displayName": "Build Release (CUDA x64)",
+      "displayName": "Build Release (CUDA + DirectML x64)",
       "configurePreset": "vs2022-cuda-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "vs2026-x64-release",
+      "configurePreset": "vs2026-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "vs2026-cuda-x64-release",
+      "configurePreset": "vs2026-cuda-x64",
       "configuration": "Release"
     }
   ]
