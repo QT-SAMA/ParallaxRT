@@ -1,0 +1,45 @@
+// ParallaxRT DirectShow Filter Resource Script
+#include <windows.h>
+
+#define IDI_PARALLAXRT_ICON 101
+
+IDI_PARALLAXRT_ICON ICON "app_icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 4,0,0,0
+ PRODUCTVERSION 4,0,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+#ifdef PARALLAXRT_APPLICATION
+ FILETYPE VFT_APP
+#else
+ FILETYPE VFT_DLL
+#endif
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "ParallaxRT Team\0"
+#ifdef PARALLAXRT_APPLICATION
+            VALUE "FileDescription", "ParallaxRT Standalone 3D Application\0"
+#else
+            VALUE "FileDescription", "ParallaxRT Real-time 3D DirectShow Filter\0"
+#endif
+            VALUE "FileVersion", "4.0.0.0\0"
+            VALUE "ProductName", "ParallaxRT\0"
+            VALUE "ProductVersion", "4.0.0\0"
+#ifdef PARALLAXRT_APPLICATION
+            VALUE "OriginalFilename", "ParallaxRT.exe\0"
+#else
+            VALUE "OriginalFilename", "ParallaxRTFilter.ax\0"
+#endif
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
