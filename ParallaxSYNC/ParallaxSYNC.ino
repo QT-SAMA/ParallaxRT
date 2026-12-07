@@ -5,12 +5,11 @@ constexpr int PIN_OPTICAL_SYNC = 1;  // 光学同步输入引脚 (GPIO 1)
 constexpr int PIN_DLP_LED      = 13; // DLP 脉冲发射引脚 (GPIO 13)
 constexpr uint32_t SERIAL_BAUD = 115200;
 
-// 470kΩ 电阻接 3.3V (上拉)：屏幕变白导通接地，触发下降沿
 constexpr int OPTICAL_TRIGGER_EDGE = FALLING;
 
-// ==================== DLP-Link 120Hz 严格时序 ====================
-constexpr uint32_t SUBFRAME_PERIOD_US = 8333; // 120Hz 子帧周期 (8.333ms)
-constexpr uint32_t PULSE_WIDTH_US     = 25;   // 同步光脉冲持续宽度 (微秒)
+// ==================== DLP-Link 120Hz 时序 ====================
+constexpr uint32_t SUBFRAME_PERIOD_US = 8333;
+constexpr uint32_t PULSE_WIDTH_US     = 25; 
 
 // DLP-Link 左右眼偏移量 (微秒)
 constexpr uint32_t OFFSET_LEFT_US  = 500;
@@ -18,7 +17,7 @@ constexpr uint32_t OFFSET_RIGHT_US = 700;
 
 // ==================== 信号超时与硬件防抖 ====================
 constexpr uint32_t SIGNAL_TIMEOUT_MS   = 500;
-constexpr uint32_t OPTICAL_DEBOUNCE_US = 4000; // 过滤半周期内的背光杂波与多次触发
+constexpr uint32_t OPTICAL_DEBOUNCE_US = 4000;
 
 // ==================== 串口协议定义 ====================
 constexpr uint8_t PROTO_SYNC         = 0xAA;
@@ -27,6 +26,8 @@ constexpr uint8_t PROTO_MARKER_RIGHT = 0x02;
 constexpr uint8_t PROTO_PHASE        = 0x03;
 
 // ==================== 状态机与全局变量 ====================
+uint32_t diagEdges=0,diagGap=0,diagEdgeTime=0,diagTimeouts=0,diagPulses=0,diagEnables=0;
+uint8_t diagStop=0; // 1: USB disable, 2: optical timeout, 3: button standby
 bool standby=false;
 bool opticalEnabled=true;
 bool buttonRaw=false,buttonStable=false;
@@ -56,7 +57,6 @@ inline void preciseDelayUs(uint32_t us) {
     if (us == 0) return;
     const uint32_t start = micros();
     while ((micros() - start) < us) {
-        // busy wait 确保微秒级精确时序
     }
 }
 
@@ -83,6 +83,7 @@ void handleOpticalSync() {
 
     noInterrupts();
     const uint32_t edgeTimeUs = g_lastOpticalEdgeUs;
+    ++diagEdges;if(diagEdgeTime)diagGap=edgeTimeUs-diagEdgeTime;diagEdgeTime=edgeTimeUs;
     g_opticalEventPending = false;
     interrupts();
 
@@ -131,10 +132,17 @@ void handleOpticalSync() {
         return;
     }
 
-    // 软锁相收敛（每次补偿 25% 误差），既消除温漂又不破坏 DLP-Link 连续性
     nextPulseTime += (wrappedError / 4);
 }
 
+// Status is sent only on request, never as unsolicited timing-critical logging.
+void sendDiagnosticStatus() {
+    if(Serial.availableForWrite()<32)return;
+    uint8_t packet[32]={0x50,0x53,1,32,diagStop,uint8_t((opticalEnabled?1:0)|(isActive?2:0)|(standby?4:0)),0,0};
+    const uint32_t values[]={diagTimeouts,diagEdges,diagGap,millis()-lastMarkerTime,diagPulses,diagEnables};
+    for(int i=0;i<6;++i)for(int b=0;b<4;++b)packet[8+i*4+b]=uint8_t(values[i]>>(8*b));
+    Serial.write(packet,sizeof(packet));
+}
 // ==================== 串口命令处理 ====================
 void handleSerialInput() {
     while (Serial.available() > 0) {
@@ -149,10 +157,12 @@ void handleSerialInput() {
                 break;
 
             case 1:
-                if(b==0x05){
+                if(b==0x06){sendDiagnosticStatus();rxState=0;} else if(b==0x05){
+                    ++diagEnables;diagStop=0;
                     opticalEnabled=true;standby=false;serialDriven=false;
                     isActive=false;serialPulsePending=false;g_opticalEventPending=false;rxState=0;
                 } else if(b==0x04){
+                    diagStop=1;
                     opticalEnabled=false;isActive=false;serialPulsePending=false;ledOff();rxState=0;
                 } else if (b == PROTO_PHASE) {
                     rxState = 2;
@@ -223,7 +233,7 @@ void loop() {
     if(buttonStable!=buttonRaw && buttonNow-buttonChangedMs>=35){
         buttonStable=buttonRaw;
         if(buttonStable){
-            standby=!standby;isActive=false;serialPulsePending=false;rxState=0;
+            standby=!standby;if(standby)diagStop=3;isActive=false;serialPulsePending=false;rxState=0;
             g_opticalEventPending=false;ledOff();
         }
     }
@@ -237,6 +247,7 @@ void loop() {
 
     // 3. 超时保护：无光脉冲且无串口信号超过 500ms 时，关灯休眠
     if (isActive && (millis() - lastMarkerTime > SIGNAL_TIMEOUT_MS)) {
+        ++diagTimeouts;diagStop=2;
         isActive = false;
         ledOff();
     }
@@ -246,7 +257,7 @@ void loop() {
         const uint32_t now = micros();
         if (static_cast<int32_t>(now - nextPulseTime) >= 0) {
             const uint32_t offset = currentEyeLeft ? OFFSET_LEFT_US : OFFSET_RIGHT_US;
-            emitSyncPulse(PULSE_WIDTH_US, offset);
+            emitSyncPulse(PULSE_WIDTH_US, offset);++diagPulses;
 
             if(serialDriven) serialPulsePending=false;
             else currentEyeLeft=!currentEyeLeft;
